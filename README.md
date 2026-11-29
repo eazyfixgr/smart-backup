@@ -6,11 +6,16 @@ A simple, reliable backup tool for Windows — copy your important folders to an
 
 ## Features
 
-- Choose any folders/files to back up
-- Back up to USB, external drive or another disk
-- Progress feedback and safe threaded copying
-- Lightweight single-file executable (no dependencies)
-- Clean tkinter interface
+- New simple, elderly-friendly interface with large buttons and clear status
+- Copy PC → USB **and** USB → PC
+- Choose multiple source folders
+- Copy with or without the parent folder
+- Detect connected USB drives and review them in Settings
+- Skip files that already exist (same size + date)
+- Progress bar with remaining time, cancel button and a detailed log
+- Safer copying with retries, USB-disconnect and disk-full handling — files are never deleted
+- Choose one or two action buttons in Settings
+- Portable single EXE, no installation required
 
 ## Getting started (run from source)
 
@@ -51,7 +56,13 @@ Released under the [MIT License](LICENSE).
 
 ## Δυνατότητες
 
-- Επιλογή φακέλων/αρχείων για backup
-- Αντιγραφή σε USB, εξωτερικό δίσκο ή άλλο δίσκο
-- Εμφάνιση προόδου με ασφαλή αντιγραφή (threading)
-- Ελαφρύ εκτελέσιμο χωρίς εξαρτήσεις
+- Νέα απλή εμφάνιση με μεγάλα κουμπιά και καθαρή ένδειξη κατάστασης
+- Αντιγραφή Υπολογιστής → USB **και** USB → Υπολογιστής
+- Επιλογή πολλών φακέλων
+- Αντιγραφή με ή χωρίς τον γονικό φάκελο
+- Ανίχνευση συνδεδεμένων USB και προβολή τους στις Ρυθμίσεις
+- Παράλειψη αρχείων που υπάρχουν ήδη (μέγεθος + ημερομηνία)
+- Πρόοδος με εκτίμηση χρόνου, ακύρωση και λεπτομερές log
+- Ασφαλέστερη αντιγραφή με επαναλήψεις και χειρισμό αποσύνδεσης USB / γεμάτου δίσκου — δεν διαγράφονται αρχεία
+- Επιλογή ενός ή δύο κουμπιών στις Ρυθμίσεις
+- Φορητό EXE χωρίς εγκατάσταση

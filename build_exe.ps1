@@ -70,8 +70,12 @@ if (Test-Path -LiteralPath $requirements) {
 }
 
 $spec = [string]$config.spec
+$builtName = $name
 if ($spec -and (Test-Path -LiteralPath (Join-Path $Root $spec))) {
     Write-Host "==> Building from $spec" -ForegroundColor Cyan
+    $specText = Get-Content -LiteralPath (Join-Path $Root $spec) -Raw
+    $specMatch = [regex]::Match($specText, "name\s*=\s*['""]([^'""]+)['""]")
+    if ($specMatch.Success) { $builtName = $specMatch.Groups[1].Value }
     Run-Python @('-m', 'PyInstaller', '--noconfirm', '--clean', $spec)
 } else {
     Write-Host "==> Building from $entry" -ForegroundColor Cyan
@@ -82,10 +86,22 @@ if ($spec -and (Test-Path -LiteralPath (Join-Path $Root $spec))) {
     Run-Python $pyArgs
 }
 
-$exePath = Join-Path $Root "dist\$name.exe"
+$exePath = Join-Path $Root "dist\$builtName.exe"
 if (-not (Test-Path -LiteralPath $exePath)) {
-    throw "The build finished but dist\$name.exe was not found."
+    $distDir = Join-Path $Root 'dist'
+    if (Test-Path -LiteralPath $distDir) {
+        $newest = Get-ChildItem -LiteralPath $distDir -Filter '*.exe' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($newest) {
+            $exePath = $newest.FullName
+            $builtName = $newest.BaseName
+        }
+    }
 }
+if (-not (Test-Path -LiteralPath $exePath)) {
+    throw "The build finished but no EXE was found in dist\."
+}
+Write-Host "==> Built EXE: $builtName" -ForegroundColor Green
 
 $releaseDir = Join-Path $Root 'release'
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null

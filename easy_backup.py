@@ -1,403 +1,268 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-"""
-easy_backup.py - Εφαρμογή Backup για εξωτερικό USB drive
-Δημιουργήθηκε για εύκολη χρήση από ηλικιωμένους
-"""
+"""easy_backup.py - Γραφικό περιβάλλον του Easy Backup για ηλικιωμένους."""
 
+import os
+import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-import json
-import os
-import shutil
-import time
-import threading
-import string
-from datetime import datetime
-import ctypes
-from ctypes import wintypes, byref, create_string_buffer, sizeof, WinError
 
-# ============================================================
-# ΡΥΘΜΙΣΕΙΣ
-# ============================================================
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+import backup_core as core
 
-# Φάκελοι που δεν πρέπει να αντιγράφονται (σύστημα, κρυφοί, προσωρινοί)
-EXCLUDED_FOLDERS = {
-    "System Volume Information",
-    "$Recycle.Bin",
-    "RECYCLER",
-    "RECYCLED",
-    "Windows",
-    "Program Files",
-    "Program Files (x86)",
-    "boot",
-    "EFI",
-    "$SysReset",
-    "System32",
-    "SysWOW64",
-    "Config.Msi",
-    "Cache",
-    "Temp",
-    "Temporary Internet Files",
-    "MSOCache",
-    "PerfLogs",
-    "Recovery",
-    "System",
-    "AppData",  # αν θέλετε να το αντιγράφετε, σβήστε το
-}
+BG = "#eef1f4"
+CARD = "#ffffff"
+TEXT_DARK = "#1f2d3d"
+TEXT_MUTED = "#546e7a"
+GREEN = "#2e7d32"
+GREEN_ACTIVE = "#1b5e20"
+BLUE = "#1565c0"
+BLUE_ACTIVE = "#0d47a1"
+RED = "#c62828"
+RED_ACTIVE = "#8e1c1c"
+ORANGE = "#ef6c00"
+GREY = "#cfd8dc"
 
-# ============================================================
-# Windows API για έλεγχο σφαλμάτων δίσκου & ανίχνευση USB
-# ============================================================
+FONT = "Segoe UI"
 
-SEM_FAILCRITICALERRORS = 0x0001
-SEM_NOGPFAULTERRORBOX = 0x0002
-SEM_NOALIGNMENTFAULTEXCEPT = 0x0004
-SEM_NOOPENFILEERRORBOX = 0x8000
 
-kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-
-SetErrorMode = kernel32.SetErrorMode
-SetErrorMode.argtypes = [wintypes.UINT]
-SetErrorMode.restype = wintypes.UINT
-
-# Για DeviceIoControl
-IOCTL_STORAGE_QUERY_PROPERTY = 0x2D1400
-STORAGE_DEVICE_PROPERTY = 0   # StorageDeviceProperty
-PROPERTY_STANDARD_QUERY = 0   # PropertyStandardQuery
-BUS_TYPE_USB = 7
-
-class STORAGE_PROPERTY_QUERY(ctypes.Structure):
-    _fields_ = [
-        ('PropertyId', ctypes.c_ulong),
-        ('QueryType', ctypes.c_ulong),
-        ('AdditionalParameters', ctypes.c_byte * 1)
-    ]
-
-class STORAGE_DEVICE_DESCRIPTOR(ctypes.Structure):
-    _fields_ = [
-        ('Version', ctypes.c_ulong),
-        ('Size', ctypes.c_ulong),
-        ('DeviceType', ctypes.c_byte),
-        ('DeviceTypeModifier', ctypes.c_byte),
-        ('RemovableMedia', ctypes.c_byte),
-        ('CommandQueueing', ctypes.c_byte),
-        ('VendorIdOffset', ctypes.c_ulong),
-        ('ProductIdOffset', ctypes.c_ulong),
-        ('ProductRevisionOffset', ctypes.c_ulong),
-        ('SerialNumberOffset', ctypes.c_ulong),
-        ('BusType', ctypes.c_ulong),          # Το πεδίο που μας ενδιαφέρει
-        ('RawPropertiesLength', ctypes.c_ulong),
-        ('RawDeviceProperties', ctypes.c_byte * 1)
-    ]
-
-def disable_drive_error_dialogs():
-    old_mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)
-    return old_mode
-
-def restore_error_mode(old_mode):
-    SetErrorMode(old_mode)
-
-def is_usb_drive(drive_letter):
-    """
-    Επιστρέφει True αν η μονάδα drive_letter (π.χ. 'D:') είναι συνδεδεμένη μέσω USB,
-    χρησιμοποιώντας το IOCTL_STORAGE_QUERY_PROPERTY.
-    """
-    old_mode = disable_drive_error_dialogs()
-    handle = None
+def center_on(win, parent):
+    win.update_idletasks()
     try:
-        # Άνοιγμα handle για τη μονάδα
-        drive_path = f"\\\\.\\{drive_letter[0]}:"
-        handle = kernel32.CreateFileW(
-            drive_path,
-            0x80000000,          # GENERIC_READ
-            0x00000003,          # FILE_SHARE_READ | FILE_SHARE_WRITE
-            None,
-            3,                   # OPEN_EXISTING
-            0,
-            None
-        )
-        if handle == -1 or handle is None:   # INVALID_HANDLE_VALUE = -1
-            return False
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+    except tk.TclError:
+        return
+    width, height = win.winfo_width(), win.winfo_height()
+    screen_w = win.winfo_screenwidth()
+    screen_h = win.winfo_screenheight()
+    x = max(0, min(px + (pw - width) // 2, screen_w - width))
+    y = max(0, min(py + (ph - height) // 2, screen_h - height))
+    win.geometry(f"+{x}+{y}")
 
-        # Προετοιμασία ερωτήματος
-        query = STORAGE_PROPERTY_QUERY()
-        query.PropertyId = STORAGE_DEVICE_PROPERTY
-        query.QueryType = PROPERTY_STANDARD_QUERY
 
-        # Buffer για την απάντηση (αρκετά μεγάλο)
-        buffer_size = 1024
-        buffer = create_string_buffer(buffer_size)
-        bytes_returned = wintypes.DWORD(0)
+def show_big_message(parent, title, heading, body="", kind="info"):
+    colors = {"info": BLUE, "success": GREEN, "warning": ORANGE, "error": RED}
+    accent = colors.get(kind, BLUE)
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.configure(bg=BG)
+    win.transient(parent)
+    win.resizable(False, False)
+    win.grab_set()
 
-        # Κλήση DeviceIoControl
-        success = kernel32.DeviceIoControl(
-            handle,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            byref(query), sizeof(query),
-            buffer, buffer_size,
-            byref(bytes_returned),
-            None
-        )
-        if not success:
-            return False
+    frame = tk.Frame(win, bg=BG, padx=30, pady=26)
+    frame.pack(fill=tk.BOTH, expand=True)
+    tk.Label(frame, text=heading, font=(FONT, 21, "bold"), bg=BG, fg=accent,
+             wraplength=560, justify=tk.CENTER).pack(pady=(0, 16))
+    if body:
+        tk.Label(frame, text=body, font=(FONT, 14), bg=BG, fg=TEXT_DARK,
+                 wraplength=560, justify=tk.LEFT).pack(pady=(0, 22))
+    btn = tk.Button(frame, text="ΕΝΤΑΞΕΙ", font=(FONT, 16, "bold"),
+                    bg=accent, fg="white", activebackground=accent,
+                    activeforeground="white", relief=tk.RAISED, bd=3,
+                    padx=40, pady=10, cursor="hand2", command=win.destroy)
+    btn.pack()
+    win.bind("<Return>", lambda e: win.destroy())
+    win.bind("<Escape>", lambda e: win.destroy())
+    center_on(win, parent)
+    btn.focus_set()
+    win.wait_window()
 
-        # Ανάλυση της δομής STORAGE_DEVICE_DESCRIPTOR
-        # Το buffer περιέχει την πλήρη δομή, αρχίζοντας με STORAGE_DEVICE_DESCRIPTOR
-        # Πρέπει να αντιστοιχίσουμε το buffer σε δομή, αλλά η δομή έχει μεταβλητό μέγεθος.
-        # Θα αποσπάσουμε το πεδίο BusType.
-        # Η δομή ξεκινάει με Version (4 bytes) και Size (4 bytes). Μετά έρχεται το BusType σε offset 40;
-        # Ωστόσο, χρησιμοποιούμε ctypes για να την αποκωδικοποιήσουμε σωστά.
-        # Θα δημιουργήσουμε ένα αντίγραφο της δομής πάνω στο buffer.
-        # Επειδή η δομή είναι μεταβλητού μεγέθους, θα πάρουμε μόνο τα πρώτα bytes που χρειαζόμαστε.
-        # Μπορούμε να κάνουμε cast το buffer σε pointer της δομής.
-        desc_ptr = ctypes.cast(buffer, ctypes.POINTER(STORAGE_DEVICE_DESCRIPTOR))
-        desc = desc_ptr.contents
-        # Ελέγχουμε αν το size είναι έγκυρο
-        if desc.Size < sizeof(STORAGE_DEVICE_DESCRIPTOR):
-            return False
-        # Ο BusType είναι στο πεδίο BusType
-        bus_type = desc.BusType
-        return bus_type == BUS_TYPE_USB
-    except Exception:
-        return False
-    finally:
-        if handle is not None and handle != -1:
-            kernel32.CloseHandle(handle)
-        restore_error_mode(old_mode)
 
-# ============================================================
-# ΒΟΗΘΗΤΙΚΕΣ ΣΥΝΑΡΤΗΣΕΙΣ
-# ============================================================
+def attach_tooltip(widget, text):
+    tip = {"window": None}
 
-def load_settings():
-    if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except:
-            return {"source_folders": [], "copy_mode": "with_folder", "direction": "to_usb"}
-    return {"source_folders": [], "copy_mode": "with_folder", "direction": "to_usb"}
+    def show(event):
+        if tip["window"] is not None:
+            return
+        win = tk.Toplevel(widget)
+        win.wm_overrideredirect(True)
+        win.attributes("-topmost", True)
+        x = widget.winfo_rootx()
+        y = widget.winfo_rooty() + widget.winfo_height() + 4
+        win.geometry(f"+{x}+{y}")
+        tk.Label(win, text=text, font=(FONT, 9), bg="#37474f", fg="white",
+                 padx=8, pady=3).pack()
+        tip["window"] = win
 
-def save_settings(settings):
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(settings, f, ensure_ascii=False, indent=4)
+    def hide(event):
+        if tip["window"] is not None:
+            tip["window"].destroy()
+            tip["window"] = None
 
-def is_drive_ready(drive):
-    old_mode = disable_drive_error_dialogs()
-    try:
-        if os.path.exists(drive):
-            with os.scandir(drive) as it:
-                next(it, None)
-            return True
-        return False
-    except (OSError, PermissionError, FileNotFoundError):
-        return False
-    finally:
-        restore_error_mode(old_mode)
+    widget.bind("<Enter>", show)
+    widget.bind("<Leave>", hide)
+    widget.bind("<ButtonPress>", hide)
 
-def find_usb_drives():
-    """
-    Επιστρέφει λίστα με drive letters (π.χ. ['D:\\', 'E:\\']) που είναι USB (flash ή εξωτερικός δίσκος)
-    και είναι έτοιμες.
-    """
-    old_mode = disable_drive_error_dialogs()
-    drives = []
-    system_drive = os.environ.get('SystemDrive', 'C:') + '\\'
-    try:
-        for letter in string.ascii_uppercase:
-            drive = f"{letter}:\\"
-            if not os.path.exists(drive):
-                continue
-            if drive == system_drive:
-                # Αποκλείουμε τον δίσκο του συστήματος (συνήθως C:)
-                continue
-            if not is_drive_ready(drive):
-                continue
-            drive_type = ctypes.windll.kernel32.GetDriveTypeW(drive)
-            if drive_type == 2:  # DRIVE_REMOVABLE -> συνήθως USB flash
-                drives.append(drive)
-            elif drive_type == 3:  # DRIVE_FIXED -> μπορεί να είναι USB external
-                if is_usb_drive(drive):
-                    drives.append(drive)
-    except Exception:
-        pass
-    finally:
-        restore_error_mode(old_mode)
-    return drives
 
-def format_time(seconds):
-    if seconds < 60:
-        return f"{int(seconds)} δευτερόλεπτα"
-    elif seconds < 3600:
-        minutes = int(seconds // 60)
-        secs = int(seconds % 60)
-        return f"{minutes} λεπτά και {secs} δευτερόλεπτα"
-    else:
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        return f"{hours} ώρες και {minutes} λεπτά"
+class ScrollableFrame(tk.Frame):
+    def __init__(self, parent, bg=BG):
+        super().__init__(parent, bg=bg)
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.inner = tk.Frame(self.canvas, bg=bg)
+        self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", self._on_inner_config)
+        self.canvas.bind("<Configure>", self._on_canvas_config)
+        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self.bind("<Destroy>", self._on_destroy)
 
-def get_file_size(size_bytes):
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    elif size_bytes < 1024 * 1024:
-        return f"{size_bytes / 1024:.1f} KB"
-    elif size_bytes < 1024 * 1024 * 1024:
-        return f"{size_bytes / (1024 * 1024):.1f} MB"
-    else:
-        return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
+    def _on_inner_config(self, event):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
-def count_files_in_folders(folders):
-    total = 0
-    for folder in folders:
-        if os.path.exists(folder):
+    def _on_canvas_config(self, event):
+        self.canvas.itemconfigure(self._window, width=event.width)
+
+    def _on_mousewheel(self, event):
+        if self.winfo_ismapped():
+            self.canvas.yview_scroll(int(-event.delta / 120), "units")
+
+    def _on_destroy(self, event):
+        if event.widget is self:
             try:
-                for root_dir, dirs, files in os.walk(folder):
-                    dirs[:] = [d for d in dirs if d not in EXCLUDED_FOLDERS]
-                    total += len(files)
-            except (OSError, PermissionError):
-                continue
-    return total
+                self.canvas.unbind_all("<MouseWheel>")
+            except tk.TclError:
+                pass
 
-def count_files_in_usb(usb_drive, folders, copy_mode):
-    total = 0
-    old_mode = disable_drive_error_dialogs()
-    try:
-        for folder in folders:
-            folder_name = os.path.basename(folder)
-            if copy_mode == "with_folder":
-                search_path = os.path.join(usb_drive, folder_name)
-            else:
-                search_path = usb_drive
-            if os.path.exists(search_path):
-                try:
-                    for root_dir, dirs, files in os.walk(search_path):
-                        dirs[:] = [d for d in dirs if d not in EXCLUDED_FOLDERS]
-                        total += len(files)
-                except (OSError, PermissionError):
-                    continue
-    finally:
-        restore_error_mode(old_mode)
-    return total
-
-# ============================================================
-# ΚΥΡΙΑ ΕΦΑΡΜΟΓΗ
-# ============================================================
 
 class BackupApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Easy Backup")
-        self.root.geometry("700x600")
-        self.root.resizable(True, True)
-        self.root.minsize(600, 500)
-        self.root.configure(bg="#f0f0f0")
-        
-        self.settings = load_settings()
-        self.cancel_flag = False
+        self.root.geometry("860x740")
+        self.root.minsize(720, 640)
+        self.root.configure(bg=BG)
+
+        self.settings = core.load_settings()
         self.is_running = False
-        self.error_count = 0
+        self.task = None
+        self.worker = None
+        self.action_buttons = []
 
         self.create_widgets()
-        self.update_button_appearance()
+        self.refresh_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def create_widgets(self):
-        top_frame = tk.Frame(self.root, bg="#f0f0f0")
-        top_frame.pack(fill=tk.X, padx=10, pady=(10, 5))
+        top = tk.Frame(self.root, bg=BG)
+        top.pack(fill=tk.X, padx=26, pady=(16, 4))
+        tk.Label(top, text="Easy Backup", font=(FONT, 24, "bold"),
+                 bg=BG, fg=TEXT_DARK).pack(side=tk.LEFT)
+        self.settings_btn = tk.Button(
+            top, text="⚙", font=("Segoe UI Symbol", 17),
+            bg=BG, fg="#90a4ae", activebackground="#dfe5e8",
+            activeforeground=TEXT_DARK, relief=tk.FLAT, bd=0,
+            padx=8, pady=0, cursor="hand2", command=self.open_settings)
+        self.settings_btn.pack(side=tk.RIGHT)
+        attach_tooltip(self.settings_btn, "Ρυθμίσεις")
 
-        settings_btn = tk.Button(top_frame, text="⚙ Ρυθμίσεις", font=("Arial", 12),
-                                 bg="#e0e0e0", fg="#333333", relief=tk.RAISED, bd=2,
-                                 padx=15, pady=5, command=self.open_settings)
-        settings_btn.pack(side=tk.LEFT)
+        self.folders_label = tk.Label(
+            self.root, text="", font=(FONT, 11), bg=BG, fg=TEXT_MUTED,
+            wraplength=800, justify=tk.LEFT)
+        self.folders_label.pack(fill=tk.X, padx=28)
 
-        self.folders_label = tk.Label(top_frame, text=self.get_folders_text(),
-                                      font=("Arial", 10), bg="#f0f0f0", fg="#555555",
-                                      wraplength=500, justify=tk.LEFT)
-        self.folders_label.pack(side=tk.LEFT, padx=(15, 0))
+        self.status_label = tk.Label(
+            self.root, text="", font=(FONT, 17, "bold"), bg=BG, fg=TEXT_DARK,
+            wraplength=800, justify=tk.CENTER)
+        self.status_label.pack(fill=tk.X, padx=20, pady=(10, 12))
 
-        self.status_label = tk.Label(self.root, text=self.get_status_text(),
-                                     font=("Arial", 11), bg="#f0f0f0", fg="#333333",
-                                     wraplength=650, justify=tk.CENTER)
-        self.status_label.pack(pady=(5, 5))
+        self.actions_frame = tk.Frame(self.root, bg=BG)
+        self.actions_frame.pack(fill=tk.X, padx=28, pady=(0, 12))
 
-        center_frame = tk.Frame(self.root, bg="#f0f0f0")
-        center_frame.pack(expand=True, fill=tk.BOTH, padx=20, pady=5)
-
-        btn_frame = tk.Frame(center_frame, bg="#f0f0f0")
-        btn_frame.pack(pady=(20, 10))
-        self.copy_btn = tk.Button(btn_frame, text="", font=("Arial", 20, "bold"),
-                                  bg="#4CAF50", fg="white", activebackground="#45a049",
-                                  activeforeground="white", relief=tk.RAISED, bd=4,
-                                  padx=40, pady=15, cursor="hand2",
-                                  command=self.confirm_and_start)
-        self.copy_btn.pack()
-
-        progress_frame = tk.Frame(center_frame, bg="#f0f0f0")
-        progress_frame.pack(fill=tk.X, pady=(15, 5))
-        self.progress_label = tk.Label(progress_frame, text="", font=("Arial", 11),
-                                       bg="#f0f0f0", fg="#333333")
+        progress_frame = tk.Frame(self.root, bg=BG)
+        progress_frame.pack(fill=tk.X, padx=28)
+        self.progress_label = tk.Label(progress_frame, text="", font=(FONT, 13),
+                                       bg=BG, fg=TEXT_DARK)
         self.progress_label.pack(anchor=tk.W)
         self.progress = ttk.Progressbar(progress_frame, orient=tk.HORIZONTAL,
-                                        length=600, mode='determinate')
-        self.progress.pack(fill=tk.X, pady=(5, 5))
-        self.time_label = tk.Label(progress_frame, text="", font=("Arial", 10),
-                                   bg="#f0f0f0", fg="#666666")
+                                        mode="determinate")
+        self.progress.pack(fill=tk.X, pady=(5, 4))
+        self.time_label = tk.Label(progress_frame, text="", font=(FONT, 12),
+                                   bg=BG, fg=TEXT_MUTED)
         self.time_label.pack(anchor=tk.W)
 
-        self.cancel_btn = tk.Button(center_frame, text="✖ Ακύρωση", font=("Arial", 12),
-                                    bg="#f44336", fg="white", activebackground="#d32f2f",
-                                    activeforeground="white", relief=tk.RAISED, bd=2,
-                                    padx=20, pady=8, state=tk.DISABLED,
-                                    command=self.cancel_backup)
-        self.cancel_btn.pack(pady=(5, 10))
+        self.cancel_btn = tk.Button(
+            self.root, text="✖ ΑΚΥΡΩΣΗ", font=(FONT, 18, "bold"),
+            bg=RED, fg="white", activebackground=RED_ACTIVE, activeforeground="white",
+            disabledforeground="#e0e0e0", relief=tk.RAISED, bd=4,
+            pady=10, cursor="hand2", state=tk.DISABLED, command=self.cancel_backup)
+        self.cancel_btn.pack(fill=tk.X, padx=28, pady=(4, 12))
 
-        result_frame = tk.Frame(center_frame, bg="#f0f0f0")
-        result_frame.pack(fill=tk.BOTH, expand=True, pady=(5, 0))
-        self.result_text = tk.Text(result_frame, font=("Arial", 11), bg="#ffffff",
-                                   fg="#333333", relief=tk.SUNKEN, bd=2,
-                                   wrap=tk.WORD, height=6, state=tk.DISABLED)
-        self.result_text.pack(fill=tk.BOTH, expand=True)
-        scrollbar = tk.Scrollbar(self.result_text)
+        log_frame = tk.Frame(self.root, bg=BG)
+        log_frame.pack(fill=tk.BOTH, expand=True, padx=28, pady=(0, 16))
+        tk.Label(log_frame, text="Λεπτομέρειες:", font=(FONT, 11),
+                 bg=BG, fg=TEXT_MUTED).pack(anchor=tk.W)
+        text_frame = tk.Frame(log_frame, bg=CARD, relief=tk.SUNKEN, bd=1)
+        text_frame.pack(fill=tk.BOTH, expand=True, pady=(3, 0))
+        scrollbar = tk.Scrollbar(text_frame)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.result_text.config(yscrollcommand=scrollbar.set)
+        self.result_text = tk.Text(text_frame, font=(FONT, 11), bg=CARD,
+                                   fg=TEXT_DARK, wrap=tk.WORD, height=5,
+                                   relief=tk.FLAT, padx=8, pady=6,
+                                   state=tk.DISABLED, yscrollcommand=scrollbar.set)
+        self.result_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.config(command=self.result_text.yview)
+
+    def _make_action_button(self, text, bg, active, command):
+        return tk.Button(
+            self.actions_frame, text=text, font=(FONT, 20, "bold"),
+            bg=bg, fg="white", activebackground=active, activeforeground="white",
+            relief=tk.RAISED, bd=4, pady=14, cursor="hand2",
+            justify=tk.CENTER, command=command)
+
+    def rebuild_action_buttons(self):
+        for widget in self.actions_frame.winfo_children():
+            widget.destroy()
+        self.action_buttons = []
+        if self.settings.get("show_two_buttons", True):
+            b1 = self._make_action_button(
+                "ΑΠΟ ΥΠΟΛΟΓΙΣΤΗ\nΠΡΟΣ USB", GREEN, GREEN_ACTIVE,
+                lambda: self.confirm_and_start("to_usb"))
+            b2 = self._make_action_button(
+                "ΑΠΟ USB\nΠΡΟΣ ΥΠΟΛΟΓΙΣΤΗ", BLUE, BLUE_ACTIVE,
+                lambda: self.confirm_and_start("to_pc"))
+            b1.pack(fill=tk.X, pady=(0, 10))
+            b2.pack(fill=tk.X)
+            self.action_buttons = [b1, b2]
+        else:
+            if self.settings.get("direction", "to_usb") == "to_usb":
+                text, bg, active = "ΑΝΤΙΓΡΑΦΗ\nΠΡΟΣ USB", GREEN, GREEN_ACTIVE
+                command = lambda: self.confirm_and_start("to_usb")
+            else:
+                text, bg, active = "ΑΝΤΙΓΡΑΦΗ\nΠΡΟΣ ΥΠΟΛΟΓΙΣΤΗ", BLUE, BLUE_ACTIVE
+                command = lambda: self.confirm_and_start("to_pc")
+            btn = self._make_action_button(text, bg, active, command)
+            btn.pack(fill=tk.X)
+            self.action_buttons = [btn]
+        if self.is_running:
+            for btn in self.action_buttons:
+                btn.config(state=tk.DISABLED)
+
+    def refresh_ui(self):
+        self.folders_label.config(text=self.get_folders_text())
+        self.status_label.config(text=self.get_status_text())
+        self.rebuild_action_buttons()
 
     def get_folders_text(self):
         folders = self.settings.get("source_folders", [])
         if not folders:
-            return "Δεν έχουν επιλεγεί φάκελοι"
-        elif len(folders) == 1:
-            return f"Επιλεγμένος φάκελος: {folders[0]}"
-        else:
-            text = "Επιλεγμένοι φάκελοι:\n"
-            for f in folders:
-                text += f"  • {f}\n"
-            return text.strip()
+            return "Δεν έχουν επιλεγεί φάκελοι. Ανοίξτε τις ΡΥΘΜΙΣΕΙΣ."
+        if len(folders) == 1:
+            return f"Φάκελος: {folders[0]}"
+        return "Φάκελοι:\n" + "\n".join(f"  • {f}" for f in folders)
 
     def get_status_text(self):
-        direction = self.settings.get("direction", "to_usb")
-        copy_mode = self.settings.get("copy_mode", "with_folder")
-        folders = self.settings.get("source_folders", [])
-        if not folders:
-            return "Παρακαλώ ορίστε τις ρυθμίσεις σας"
-        mode_text = "μαζί με τον φάκελο" if copy_mode == "with_folder" else "χωρίς τον φάκελο (τα περιεχόμενά του με την εσωτερική δομή)"
-        if direction == "to_usb":
-            return f"📤 Αντιγραφή από Υπολογιστή → USB drive ({mode_text})"
-        else:
-            return f"📥 Αντιγραφή από USB drive → Υπολογιστή ({mode_text})"
-
-    def update_button_appearance(self):
-        direction = self.settings.get("direction", "to_usb")
-        if direction == "to_usb":
-            self.copy_btn.config(text="📁 Αντιγραφή σε USB", bg="#4CAF50",
-                                 activebackground="#45a049", highlightbackground="#2E7D32")
-        else:
-            self.copy_btn.config(text="📁 Αντιγραφή σε Υπολογιστή", bg="#2196F3",
-                                 activebackground="#1976D2", highlightbackground="#0D47A1")
+        if not self.settings.get("source_folders"):
+            return "Παρακαλώ ορίστε πρώτα τις ρυθμίσεις σας."
+        if self.settings.get("show_two_buttons", True):
+            return "Διαλέξτε τι θέλετε να κάνετε:"
+        if self.settings.get("direction", "to_usb") == "to_usb":
+            return "Αντιγραφή από τον Υπολογιστή στο USB"
+        return "Αντιγραφή από το USB στον Υπολογιστή"
 
     def log_result(self, message):
         self.result_text.config(state=tk.NORMAL)
@@ -405,457 +270,463 @@ class BackupApp:
         self.result_text.see(tk.END)
         self.result_text.config(state=tk.DISABLED)
 
-    # ============================================================
-    # POPUP ΕΠΙΒΕΒΑΙΩΣΗΣ
-    # ============================================================
-
-    def confirm_and_start(self):
-        if self.is_running:
-            return
-        folders = self.settings.get("source_folders", [])
-        if not folders:
-            messagebox.showwarning("Προσοχή", "Παρακαλώ επιλέξτε πρώτα φακέλους προς αντιγραφή από τις Ρυθμίσεις.")
-            return
-        direction = self.settings.get("direction", "to_usb")
-        copy_mode = self.settings.get("copy_mode", "with_folder")
-        if copy_mode == "without_folder" and len(folders) > 1:
-            messagebox.showerror("Αδυναμία εκτέλεσης",
-                "Η επιλογή 'Χωρίς φάκελο' μπορεί να χρησιμοποιηθεί μόνο με έναν επιλεγμένο φάκελο.\n\n"
-                "Παρακαλώ επιλέξτε μόνο έναν φάκελο ή αλλάξτε τον τρόπο αντιγραφής.")
-            return
-
-        confirm = tk.Toplevel(self.root)
-        confirm.title("Επιβεβαίωση")
-        confirm.geometry("550x400")
-        confirm.resizable(False, False)
-        confirm.configure(bg="#f0f0f0")
-        confirm.transient(self.root)
-        confirm.grab_set()
-        confirm.update_idletasks()
-        x = self.root.winfo_x() + (self.root.winfo_width()//2) - (confirm.winfo_width()//2)
-        y = self.root.winfo_y() + (self.root.winfo_height()//2) - (confirm.winfo_height()//2)
-        confirm.geometry(f"+{x}+{y}")
-
-        tk.Label(confirm, text="Παρακαλώ επιβεβαιώστε:", font=("Arial", 16, "bold"),
-                 bg="#f0f0f0", fg="#333333").pack(pady=(20, 15))
-
-        details_frame = tk.Frame(confirm, bg="#ffffff", relief=tk.SUNKEN, bd=2)
-        details_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 15))
-        details_text = tk.Text(details_frame, font=("Arial", 12), bg="#ffffff",
-                               fg="#333333", wrap=tk.WORD, height=10,
-                               relief=tk.FLAT, padx=10, pady=10)
-        details_text.pack(fill=tk.BOTH, expand=True)
-
-        if direction == "to_usb":
-            details_text.insert(tk.END, "📤 Αντιγραφή από Υπολογιστή προς USB\n\n")
-            details_text.insert(tk.END, "Θα αντιγραφούν:\n")
-            for folder in folders:
-                details_text.insert(tk.END, f"  • {folder} ({count_files_in_folders([folder])} αρχεία)\n")
-            usb_drives = find_usb_drives()
-            details_text.insert(tk.END, f"\n📍 Προορισμός: {usb_drives[0] if usb_drives else 'USB drive'}")
-            details_text.insert(tk.END, "\n📁 Τρόπος: " + ("Με τους φακέλους" if copy_mode=="with_folder" else "Χωρίς τους φακέλους (μόνο τα περιεχόμενά τους)"))
-        else:
-            details_text.insert(tk.END, "📥 Αντιγραφή από USB προς Υπολογιστή\n\n")
-            details_text.insert(tk.END, "Θα αντιγραφούν πίσω:\n")
-            for folder in folders:
-                details_text.insert(tk.END, f"  • {os.path.basename(folder)} → {folder}\n")
-            usb_drives = find_usb_drives()
-            details_text.insert(tk.END, f"\n📍 Προέλευση: {usb_drives[0] if usb_drives else 'USB drive'}")
-            details_text.insert(tk.END, "\n📁 Τρόπος: " + ("Με τους φακέλους" if copy_mode=="with_folder" else "Χωρίς τους φακέλους (μόνο τα περιεχόμενά τους)"))
-
-        details_text.insert(tk.END, "\n\n⚠ ΣΗΜΑΝΤΙΚΟ: Κανένα αρχείο δεν θα διαγραφεί.")
-        details_text.config(state=tk.DISABLED)
-
-        btn_frame = tk.Frame(confirm, bg="#f0f0f0")
-        btn_frame.pack(fill=tk.X, padx=20, pady=(0, 20))
-        tk.Button(btn_frame, text="✖ Ακύρωση", font=("Arial", 14), bg="#f44336",
-                  fg="white", activebackground="#d32f2f", activeforeground="white",
-                  relief=tk.RAISED, bd=2, padx=30, pady=10,
-                  command=confirm.destroy).pack(side=tk.RIGHT, padx=(10, 0))
-        tk.Button(btn_frame, text="✓ ΟΚ, Ξεκίνα", font=("Arial", 14, "bold"),
-                  bg="#4CAF50", fg="white", activebackground="#45a049",
-                  activeforeground="white", relief=tk.RAISED, bd=2, padx=30, pady=10,
-                  command=lambda: self.on_confirm(confirm)).pack(side=tk.RIGHT)
-
-    def on_confirm(self, confirm_window):
-        confirm_window.destroy()
-        self.start_backup()
-
-    # ============================================================
-    # ΡΥΘΜΙΣΕΙΣ
-    # ============================================================
+    def clear_log(self):
+        self.result_text.config(state=tk.NORMAL)
+        self.result_text.delete("1.0", tk.END)
+        self.result_text.config(state=tk.DISABLED)
 
     def open_settings(self):
         if self.is_running:
-            messagebox.showwarning("Προσοχή", "Δεν μπορείτε να αλλάξετε ρυθμίσεις ενώ γίνεται αντιγραφή.")
+            show_big_message(self.root, "Ρυθμίσεις", "ΓΙΝΕΤΑΙ ΑΝΤΙΓΡΑΦΗ",
+                             "Δεν μπορείτε να αλλάξετε ρυθμίσεις όσο αντιγράφονται αρχεία.",
+                             "warning")
             return
         SettingsWindow(self.root, self.settings, self.on_settings_saved)
 
     def on_settings_saved(self, new_settings):
         self.settings = new_settings
-        save_settings(self.settings)
-        self.folders_label.config(text=self.get_folders_text())
-        self.status_label.config(text=self.get_status_text())
-        self.update_button_appearance()
-        self.log_result("✓ Οι ρυθμίσεις αποθηκεύτηκαν επιτυχώς.")
+        try:
+            core.save_settings(self.settings)
+        except OSError as exc:
+            show_big_message(self.root, "Ρυθμίσεις", "ΔΕΝ ΑΠΟΘΗΚΕΥΤΗΚΑΝ",
+                             f"Οι ρυθμίσεις δεν αποθηκεύτηκαν.\n\n{exc}", "error")
+            return
+        self.refresh_ui()
+        self.log_result("✓ Οι ρυθμίσεις αποθηκεύτηκαν.")
 
-    # ============================================================
-    # BACKUP
-    # ============================================================
+    def _pick_target_drive(self):
+        drives = core.find_usb_drives()
+        if not drives:
+            show_big_message(
+                self.root, "USB", "ΔΕΝ ΒΡΕΘΗΚΕ USB",
+                "Συνδέστε το USB drive στον υπολογιστή και δοκιμάστε ξανά.",
+                "warning")
+            return None
+        if len(drives) > 1:
+            show_big_message(
+                self.root, "USB", "ΒΡΕΘΗΚΑΝ ΠΟΛΛΑ USB",
+                "Αφήστε συνδεδεμένο μόνο ένα USB drive.\n\n"
+                "Βρέθηκαν: " + ", ".join(drives),
+                "warning")
+            return None
+        return drives[0]
 
-    def start_backup(self):
-        folders = self.settings.get("source_folders", [])
-        direction = self.settings.get("direction", "to_usb")
+    def confirm_and_start(self, direction):
+        if self.is_running:
+            return
+        folders = list(self.settings.get("source_folders", []))
+        if not folders:
+            show_big_message(
+                self.root, "Ρυθμίσεις", "ΔΕΝ ΕΧΟΥΝ ΟΡΙΣΤΕΙ ΦΑΚΕΛΟΙ",
+                "Πατήστε ΡΥΘΜΙΣΕΙΣ και επιλέξτε ποιοι φάκελοι θα αντιγράφονται.",
+                "warning")
+            return
         copy_mode = self.settings.get("copy_mode", "with_folder")
         if copy_mode == "without_folder" and len(folders) > 1:
+            show_big_message(
+                self.root, "Ρυθμίσεις", "ΛΑΘΟΣ ΡΥΘΜΙΣΗ",
+                "Η επιλογή «Χωρίς φάκελο» λειτουργεί μόνο με έναν φάκελο.\n\n"
+                "Ανοίξτε τις ΡΥΘΜΙΣΕΙΣ και αλλάξτε το.",
+                "warning")
             return
+        target = self._pick_target_drive()
+        if not target:
+            return
+        if self.ask_confirmation(direction, target):
+            self.start_backup(direction, target)
 
-        old_mode = disable_drive_error_dialogs()
-        try:
-            usb_drives = find_usb_drives()
-            if not usb_drives:
-                messagebox.showerror("Σφάλμα", "Δεν βρέθηκε έτοιμο USB drive.\nΠαρακαλώ συνδέστε ένα USB drive.")
-                return
-            if len(usb_drives) > 1:
-                messagebox.showerror("Σφάλμα", f"Βρέθηκαν πολλά USB drives: {', '.join(usb_drives)}\n"
-                                     "Παρακαλώ κρατήστε μόνο ένα.")
-                return
-            self.target_drive = usb_drives[0]
-        finally:
-            restore_error_mode(old_mode)
+    def ask_confirmation(self, direction, target):
+        copy_mode = self.settings.get("copy_mode", "with_folder")
+        folders = self.settings.get("source_folders", [])
+        mode_text = ("με τον φάκελο" if copy_mode == "with_folder"
+                     else "χωρίς τον φάκελο (μόνο τα περιεχόμενα)")
+        if direction == "to_usb":
+            heading = "ΘΑ ΑΝΤΙΓΡΑΦΟΥΝ ΤΑ ΑΡΧΕΙΑ\nΑΠΟ ΤΟΝ ΥΠΟΛΟΓΙΣΤΗ ΣΤΟ USB"
+            source_line = "Από:  ο Υπολογιστής"
+            dest_line = f"Προς:  {target}"
+        else:
+            heading = "ΘΑ ΑΝΤΙΓΡΑΦΟΥΝ ΤΑ ΑΡΧΕΙΑ\nΑΠΟ ΤΟ USB ΣΤΟΝ ΥΠΟΛΟΓΙΣΤΗ"
+            source_line = f"Από:  {target}"
+            dest_line = "Προς:  ο Υπολογιστής"
 
-        self.copy_btn.config(state=tk.DISABLED)
-        self.cancel_btn.config(state=tk.NORMAL)
-        self.is_running = True
-        self.cancel_flag = False
-        self.error_count = 0
-        self.result_text.config(state=tk.NORMAL)
-        self.result_text.delete(1.0, tk.END)
-        self.result_text.config(state=tk.DISABLED)
+        win = tk.Toplevel(self.root)
+        win.title("Επιβεβαίωση")
+        win.geometry("760x620")
+        win.resizable(True, True)
+        win.minsize(620, 540)
+        win.configure(bg=BG)
+        win.transient(self.root)
+        win.grab_set()
 
-        self.log_result(f"🔄 Έναρξη αντιγραφής {'προς' if direction=='to_usb' else 'από'}: {self.target_drive}")
-        self.log_result(f"📂 Φάκελοι: {len(folders)}")
+        tk.Label(win, text=heading, font=(FONT, 22, "bold"), bg=BG, fg=TEXT_DARK,
+                 justify=tk.CENTER).pack(pady=(24, 16), padx=20)
 
-        self.backup_thread = threading.Thread(target=self.run_backup, args=(folders, direction), daemon=True)
-        self.backup_thread.start()
+        info_frame = tk.Frame(win, bg=CARD, relief=tk.SUNKEN, bd=2)
+        info_frame.pack(fill=tk.BOTH, expand=True, padx=28, pady=(0, 18))
+        details = tk.Text(info_frame, font=(FONT, 15), bg=CARD, fg=TEXT_DARK,
+                          wrap=tk.WORD, relief=tk.FLAT, padx=14, pady=12,
+                          state=tk.NORMAL)
+        details.pack(fill=tk.BOTH, expand=True)
+        details.insert(tk.END, "Θα αντιγραφούν οι φάκελοι:\n")
+        for folder in folders:
+            if direction == "to_pc":
+                name = os.path.basename(os.path.normpath(folder))
+                details.insert(tk.END, f"  • {name} → {folder}\n")
+            else:
+                details.insert(tk.END, f"  • {folder}\n")
+        details.insert(tk.END, f"\n{source_line}\n{dest_line}\n")
+        details.insert(tk.END, f"Τρόπος: {mode_text}\n\n")
+        details.insert(tk.END, "Κανένα αρχείο δεν θα διαγραφεί.")
+        details.config(state=tk.DISABLED)
 
-    def run_backup(self, folders, direction):
-        start_time = time.time()
+        btn_frame = tk.Frame(win, bg=BG)
+        btn_frame.pack(fill=tk.X, padx=28, pady=(0, 24))
+        result = {"ok": False}
+
+        def confirm():
+            result["ok"] = True
+            win.destroy()
+
+        no_btn = tk.Button(btn_frame, text="✖ ΟΧΙ", font=(FONT, 17, "bold"),
+                           bg=RED, fg="white", activebackground=RED_ACTIVE,
+                           activeforeground="white", relief=tk.RAISED, bd=4,
+                           padx=30, pady=12, cursor="hand2", command=win.destroy)
+        no_btn.pack(side=tk.RIGHT, padx=(14, 0))
+        tk.Button(btn_frame, text="✓ ΝΑΙ, ΞΕΚΙΝΑ", font=(FONT, 17, "bold"),
+                  bg=GREEN, fg="white", activebackground=GREEN_ACTIVE,
+                  activeforeground="white", relief=tk.RAISED, bd=4,
+                  padx=30, pady=12, cursor="hand2",
+                  command=confirm).pack(side=tk.RIGHT)
+
+        win.bind("<Escape>", lambda e: win.destroy())
+        center_on(win, self.root)
+        no_btn.focus_set()
+        win.wait_window()
+        return result["ok"]
+
+    def start_backup(self, direction, target):
+        folders = list(self.settings.get("source_folders", []))
         copy_mode = self.settings.get("copy_mode", "with_folder")
 
-        def safe_stat(path):
-            try:
-                return os.path.getsize(path), os.path.getmtime(path)
-            except (OSError, PermissionError, FileNotFoundError):
-                return None
+        self.clear_log()
+        self.progress["value"] = 0
+        self.progress_label.config(text="Προετοιμασία...")
+        self.time_label.config(text="")
+        self.set_running_ui(True)
 
-        def is_same_file(src, dest, direction):
-            src_stat = safe_stat(src)
-            dest_stat = safe_stat(dest)
-            if src_stat is None or dest_stat is None:
-                return False
-            src_size, src_mtime = src_stat
-            dest_size, dest_mtime = dest_stat
-            if src_size != dest_size:
-                return False
-            tolerance = 2.0 if direction == "to_usb" else 1.0
-            return abs(src_mtime - dest_mtime) <= tolerance
+        self.task = core.BackupTask(
+            folders, direction, target, copy_mode,
+            log=lambda message: self._threadsafe(self.log_result, message),
+            progress=lambda *args: self._threadsafe(self.update_progress, *args))
+        self.worker = threading.Thread(target=self._run_task, args=(self.task,),
+                                       daemon=True)
+        self.worker.start()
 
-        old_mode = disable_drive_error_dialogs()
+    def _threadsafe(self, func, *args):
         try:
-            all_files = []
-            if direction == "to_usb":
-                for folder in folders:
-                    if self.cancel_flag:
-                        break
-                    if not os.path.exists(folder):
-                        self.root.after(0, self.log_result, f"⚠ Ο φάκελος {folder} δεν βρέθηκε.")
-                        continue
-                    try:
-                        for root_dir, dirs, files in os.walk(folder):
-                            # Αποκλεισμός κρυφών/συστημικών φακέλων
-                            dirs[:] = [d for d in dirs if d not in EXCLUDED_FOLDERS]
-                            if self.cancel_flag:
-                                break
-                            for file in files:
-                                all_files.append((os.path.join(root_dir, file), folder, "pc_to_usb"))
-                    except (OSError, PermissionError) as e:
-                        self.root.after(0, self.log_result, f"⚠ Σφάλμα πρόσβασης: {e}")
-            else:
-                for folder in folders:
-                    if self.cancel_flag:
-                        break
-                    folder_name = os.path.basename(folder)
-                    usb_source = os.path.join(self.target_drive, folder_name) if copy_mode=="with_folder" else self.target_drive
-                    if not os.path.exists(usb_source):
-                        self.root.after(0, self.log_result, f"⚠ Δεν βρέθηκε ο φάκελος {folder_name} στο USB.")
-                        continue
-                    try:
-                        for root_dir, dirs, files in os.walk(usb_source):
-                            dirs[:] = [d for d in dirs if d not in EXCLUDED_FOLDERS]
-                            if self.cancel_flag:
-                                break
-                            for file in files:
-                                all_files.append((os.path.join(root_dir, file), folder, "usb_to_pc"))
-                    except (OSError, PermissionError) as e:
-                        self.root.after(0, self.log_result, f"⚠ Σφάλμα πρόσβασης στο USB: {e}")
-                        if "no disk" in str(e).lower() or "device not ready" in str(e).lower():
-                            self.root.after(0, self.log_result, "❌ Το USB αποσυνδέθηκε ή δεν είναι έτοιμο.")
-                            self.root.after(0, self.backup_finished, 0, 0, 0, time.time()-start_time, "USB_ERROR")
-                            return
+            self.root.after(0, func, *args)
+        except tk.TclError:
+            pass
 
-            total_files = len(all_files)
-            if total_files == 0:
-                self.root.after(0, self.backup_finished, 0, 0, 0, start_time, "Δεν βρέθηκαν αρχεία προς αντιγραφή.")
-                return
+    def _run_task(self, task):
+        try:
+            result = task.run()
+        except Exception as exc:
+            result = {
+                "status": core.STATUS_ERROR, "copied": 0, "skipped": 0,
+                "failed": 0, "junk": 0, "bytes_copied": 0, "duration": 0.0,
+                "target_drive": task.target_drive, "direction": task.direction,
+                "message": str(exc),
+            }
+        self._threadsafe(self.backup_finished, result)
 
-            copied = skipped = bytes_copied = 0
-            for idx, (src_path, folder, file_type) in enumerate(all_files):
-                if self.cancel_flag:
-                    self.root.after(0, self.log_result, "⏹ Η αντιγραφή ακυρώθηκε.")
-                    break
-
-                if file_type == "pc_to_usb":
-                    rel = os.path.relpath(src_path, os.path.dirname(folder) if copy_mode=="with_folder" else folder)
-                    dest_path = os.path.join(self.target_drive, rel)
-                else:
-                    if copy_mode == "with_folder":
-                        usb_source = os.path.join(self.target_drive, os.path.basename(folder))
-                        rel = os.path.relpath(src_path, usb_source)
-                    else:
-                        rel = os.path.relpath(src_path, self.target_drive)
-                    dest_path = os.path.join(folder, rel)
-
-                self.root.after(0, self.update_progress,
-                                int((idx+1)/total_files*100), idx+1, total_files,
-                                ((time.time()-start_time)/(idx+1)*(total_files-idx-1)) if idx>0 else 0)
-
-                if os.path.exists(dest_path) and is_same_file(src_path, dest_path, direction):
-                    skipped += 1
-                    continue
-
-                try:
-                    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-                    shutil.copy2(src_path, dest_path)
-                    copied += 1
-                    bytes_copied += os.path.getsize(src_path)
-                except (OSError, PermissionError, shutil.Error) as e:
-                    self.error_count += 1
-                    self.root.after(0, self.log_result, f"⚠ Σφάλμα αντιγραφής: {os.path.basename(src_path)} - {e}")
-                    if "no disk" in str(e).lower() or "device not ready" in str(e).lower():
-                        self.root.after(0, self.log_result, "❌ Το USB αποσυνδέθηκε.")
-                        self.root.after(0, self.backup_finished, copied, skipped, bytes_copied, time.time()-start_time, "USB_ERROR")
-                        return
-
-            duration = time.time() - start_time
-            if self.error_count > 5 and copied == 0:
-                self.root.after(0, self.backup_finished, copied, skipped, bytes_copied, duration, "USB_ERROR")
-            elif self.cancel_flag:
-                self.root.after(0, self.backup_finished, copied, skipped, bytes_copied, duration, "ΑΚΥΡΩΘΗΚΕ")
-            else:
-                self.root.after(0, self.backup_finished, copied, skipped, bytes_copied, duration, "ΟΛΟΚΛΗΡΩΘΗΚΕ")
-
-        except Exception as e:
-            self.root.after(0, self.log_result, f"❌ Σφάλμα: {str(e)}")
-            self.root.after(0, self.backup_finished, 0, 0, 0, time.time()-start_time, "ΣΦΑΛΜΑ")
-        finally:
-            restore_error_mode(old_mode)
+    def set_running_ui(self, running):
+        self.is_running = running
+        state = tk.DISABLED if running else tk.NORMAL
+        for btn in self.action_buttons:
+            btn.config(state=state)
+        self.settings_btn.config(state=state)
+        if running:
+            self.cancel_btn.config(state=tk.NORMAL, text="✖ ΑΚΥΡΩΣΗ")
+        else:
+            self.cancel_btn.config(state=tk.DISABLED, text="✖ ΑΚΥΡΩΣΗ")
 
     def update_progress(self, pct, current, total, remaining):
-        self.progress['value'] = pct
-        self.progress_label.config(text=f"Αντιγραφή: {current} από {total} αρχεία ({pct}%)")
-        self.time_label.config(text=f"Υπολειπόμενος χρόνος: {format_time(remaining)}" if remaining>0 else "")
-        self.root.update_idletasks()
+        self.progress["value"] = pct
+        self.progress_label.config(
+            text=f"Αντιγραφή: {current} από {total} αρχεία ({pct}%)")
+        if remaining > 0:
+            self.time_label.config(
+                text=f"Απομένει περίπου: {core.format_time(remaining)}")
+        else:
+            self.time_label.config(text="")
 
-    def backup_finished(self, copied, skipped, bytes_copied, duration, status):
-        self.is_running = False
-        self.cancel_btn.config(state=tk.DISABLED)
-        self.copy_btn.config(state=tk.NORMAL)
-        self.progress['value'] = 100
+    def backup_finished(self, result):
+        self.set_running_ui(False)
+        self.task = None
         self.progress_label.config(text="")
         self.time_label.config(text="")
 
-        direction = self.settings.get("direction", "to_usb")
-        self.log_result("=" * 50)
-        if status == "ΟΛΟΚΛΗΡΩΘΗΚΕ":
-            self.log_result(f"✅ Η αντιγραφή ολοκληρώθηκε επιτυχώς!")
-            self.log_result(f"📊 Αντιγράφηκαν: {copied} αρχεία ({get_file_size(bytes_copied)})")
-            if skipped:
-                self.log_result(f"⏭ Παραλείφθηκαν (ήδη υπάρχουν): {skipped} αρχεία")
-            if self.error_count:
-                self.log_result(f"⚠ Απέτυχαν: {self.error_count} αρχεία")
-                if self.error_count >= 3:
-                    messagebox.showwarning("Προσοχή", f"Απέτυχαν {self.error_count} αρχεία.\n"
-                                         "Μπορεί να οφείλεται σε αποσύνδεση USB, ανοιχτά αρχεία ή γεμάτο δίσκο.")
-            self.log_result(f"⏱ Χρόνος: {format_time(duration)}")
-            self.log_result(f"📍 {'Προορισμός' if direction=='to_usb' else 'Προέλευση'}: {self.target_drive}")
-        elif status == "ΑΚΥΡΩΘΗΚΕ":
-            self.log_result(f"⏹ Η αντιγραφή ακυρώθηκε.")
-            self.log_result(f"📊 Αντιγράφηκαν: {copied} αρχεία ({get_file_size(bytes_copied)})")
-            self.log_result(f"⏱ Χρόνος: {format_time(duration)}")
-        elif status == "USB_ERROR":
-            self.log_result("❌ Το USB drive αποσυνδέθηκε ή δεν ήταν έτοιμο!")
-            self.log_result(f"📊 Αντιγράφηκαν: {copied} αρχεία ({get_file_size(bytes_copied)})")
-            self.log_result("💡 Την επόμενη φορά θα συνεχίσει από εκεί που έμεινε.")
-            messagebox.showerror("Σφάλμα", "Το USB drive αποσυνδέθηκε ή δεν είναι έτοιμο.\n\nΕλέγξτε τη σύνδεση και δοκιμάστε ξανά.")
-        else:
-            self.log_result(f"❌ Η αντιγραφή απέτυχε.")
-        self.log_result("=" * 50)
-        self.root.after(2000, self.reset_progress)
+        status = result.get("status")
+        if status in (core.STATUS_DONE, core.STATUS_DONE_WITH_ERRORS):
+            self.progress["value"] = 100
+        copied = result.get("copied", 0)
+        skipped = result.get("skipped", 0)
+        failed = result.get("failed", 0)
+        junk = result.get("junk", 0)
+        size_text = core.get_file_size(result.get("bytes_copied", 0))
+        duration_text = core.format_time(result.get("duration", 0))
+        target = result.get("target_drive", "")
 
-    def reset_progress(self):
-        self.progress['value'] = 0
+        self.log_result("=" * 46)
+        self.log_result(f"Αντιγράφηκαν: {copied} αρχεία ({size_text})")
+        if skipped:
+            self.log_result(f"Παραλείφθηκαν (υπάρχουν ήδη): {skipped} αρχεία")
+        if failed:
+            self.log_result(f"Δεν αντιγράφηκαν: {failed} αρχεία")
+        if junk:
+            self.log_result(f"Αγνοήθηκαν προσωρινά/συστημικά αρχεία: {junk}")
+        self.log_result(f"Χρόνος: {duration_text}")
+        self.log_result(f"USB: {target}")
+        self.log_result("=" * 46)
+
+        self.root.after(2500, lambda: self.progress.config(value=0))
+
+        if status == core.STATUS_DONE:
+            body = f"Αντιγράφηκαν {copied} αρχεία ({size_text}) σε {duration_text}."
+            if skipped:
+                body += f"\n\n{skipped} αρχεία υπήρχαν ήδη και δεν ξαναντιγράφηκαν."
+            show_big_message(self.root, "Ολοκληρώθηκε",
+                             "Η ΑΝΤΙΓΡΑΦΗ ΟΛΟΚΛΗΡΩΘΗΚΕ", body, "success")
+        elif status == core.STATUS_DONE_WITH_ERRORS:
+            body = (f"Τα περισσότερα αρχεία αντιγράφηκαν.\n\n"
+                    f"✓ Αντιγράφηκαν: {copied}\n"
+                    f"⚠ Δεν αντιγράφηκαν: {failed}\n\n"
+                    "Συνήθως φταίει κάποιο αρχείο που ήταν ανοιχτό. "
+                    "Τα υπόλοιπα αρχεία είναι ασφαλή.")
+            show_big_message(self.root, "Ολοκληρώθηκε",
+                             "ΟΛΟΚΛΗΡΩΘΗΚΕ ΜΕ ΜΙΚΡΑ ΠΡΟΒΛΗΜΑΤΑ", body, "warning")
+        elif status == core.STATUS_CANCELLED:
+            body = (f"Σταματήσατε την αντιγραφή.\n\n"
+                    f"Αντιγράφηκαν {copied} αρχεία πριν τη διακοπή.\n"
+                    "Δεν χάθηκε κανένα αρχείο.")
+            show_big_message(self.root, "Ακυρώθηκε",
+                             "Η ΑΝΤΙΓΡΑΦΗ ΣΤΑΜΑΤΗΣΕ", body, "warning")
+        elif status == core.STATUS_USB_ERROR:
+            body = ("Το USB drive αποσυνδέθηκε ή δεν ήταν έτοιμο.\n\n"
+                    f"Αντιγράφηκαν {copied} αρχεία πριν τη διακοπή.\n\n"
+                    "Ελέγξτε το καλώδιο και δοκιμάστε ξανά. "
+                    "Όταν ξαναρχίσετε, θα συνεχίσει από εκεί που έμεινε.")
+            show_big_message(self.root, "USB", "ΤΟ USB ΑΠΟΣΥΝΔΕΘΗΚΕ", body, "error")
+        elif status == core.STATUS_DISK_FULL:
+            body = ("Ο χώρος στον προορισμό τελείωσε.\n\n"
+                    f"Αντιγράφηκαν {copied} αρχεία.\n\n"
+                    "Ελευθερώστε λίγο χώρο και δοκιμάστε ξανά.")
+            show_big_message(self.root, "Χώρος", "Ο ΧΩΡΟΣ ΤΕΛΕΙΩΣΕ", body, "error")
+        elif status == core.STATUS_EMPTY:
+            show_big_message(
+                self.root, "Κενό", "ΔΕΝ ΒΡΕΘΗΚΑΝ ΑΡΧΕΙΑ",
+                "Δεν υπάρχουν αρχεία για αντιγραφή στους επιλεγμένους φακέλους.\n\n"
+                "Ελέγξτε τις ΡΥΘΜΙΣΕΙΣ ή αν το USB είναι σωστά συνδεδεμένο.",
+                "warning")
+        else:
+            message = result.get("message", "")
+            body = "Η αντιγραφή δεν ολοκληρώθηκε.\n\nΔοκιμάστε ξανά."
+            if message:
+                body += f"\n\nΛεπτομέρεια: {message}"
+            show_big_message(self.root, "Σφάλμα", "ΚΑΤΙ ΠΗΓΕ ΣΤΡΑΦΑ", body, "error")
 
     def cancel_backup(self):
-        self.cancel_flag = True
+        if not self.is_running or self.task is None:
+            return
+        self.task.cancel()
         self.cancel_btn.config(state=tk.DISABLED, text="Ακύρωση...")
-        self.log_result("⏹ Ακύρωση σε εξέλιξη...")
+        self.log_result("Γίνεται ακύρωση, παρακαλώ περιμένετε...")
 
     def on_close(self):
         if self.is_running:
-            if messagebox.askyesno("Επιβεβαίωση", "Γίνεται αντιγραφή αρχείων. Θέλετε σίγουρα να κλείσετε;"):
-                self.cancel_flag = True
+            if messagebox.askyesno("Επιβεβαίωση",
+                                   "Γίνεται αντιγραφή αρχείων.\nΘέλετε σίγουρα να κλείσετε;"):
+                if self.task:
+                    self.task.cancel()
                 self.root.destroy()
         else:
             self.root.destroy()
 
-
-# ============================================================
-# ΠΑΡΑΘΥΡΟ ΡΥΘΜΙΣΕΩΝ
-# ============================================================
 
 class SettingsWindow:
     def __init__(self, parent, settings, callback):
         self.settings = settings.copy()
         self.callback = callback
         self.window = tk.Toplevel(parent)
-        self.window.title("Ρυθμίσεις - Επιλογή φακέλων")
-        self.window.geometry("600x600")  # λίγο μεγαλύτερο για την ενημέρωση USB
+        self.window.title("Ρυθμίσεις")
+        self.window.geometry("720x700")
         self.window.resizable(True, True)
-        self.window.minsize(500, 500)
-        self.window.configure(bg="#f0f0f0")
+        self.window.minsize(640, 560)
+        self.window.configure(bg=BG)
         self.window.transient(parent)
         self.window.grab_set()
         self.create_widgets()
-        self.window.update_idletasks()
-        x = parent.winfo_x() + (parent.winfo_width()//2) - (self.window.winfo_width()//2)
-        y = parent.winfo_y() + (parent.winfo_height()//2) - (self.window.winfo_height()//2)
-        self.window.geometry(f"+{x}+{y}")
+        center_on(self.window, parent)
 
     def create_widgets(self):
-        tk.Label(self.window, text="Επιλέξτε τους φακέλους που θέλετε να αντιγράφονται:",
-                 font=("Arial", 12), bg="#f0f0f0", fg="#333333",
-                 wraplength=550, justify=tk.LEFT).pack(pady=(15,10), padx=15, anchor=tk.W)
+        bottom = tk.Frame(self.window, bg=BG)
+        bottom.pack(side=tk.BOTTOM, fill=tk.X, padx=20, pady=(8, 16))
+        tk.Button(bottom, text="✓ ΑΠΟΘΗΚΕΥΣΗ", font=(FONT, 12, "bold"),
+                  bg=GREEN, fg="white", activebackground=GREEN_ACTIVE,
+                  activeforeground="white", relief=tk.RAISED, bd=2,
+                  padx=20, pady=8, cursor="hand2",
+                  command=self.save).pack(side=tk.RIGHT, padx=(10, 0))
+        tk.Button(bottom, text="✖ ΑΚΥΡΩΣΗ", font=(FONT, 12),
+                  bg=RED, fg="white", activebackground=RED_ACTIVE,
+                  activeforeground="white", relief=tk.RAISED, bd=2,
+                  padx=20, pady=8, cursor="hand2",
+                  command=self.window.destroy).pack(side=tk.RIGHT)
 
-        list_frame = tk.Frame(self.window, bg="#f0f0f0")
-        list_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=(0,10))
-        scrollbar = tk.Scrollbar(list_frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.folders_listbox = tk.Listbox(list_frame, font=("Arial", 11),
-                                          selectmode=tk.SINGLE, yscrollcommand=scrollbar.set,
-                                          relief=tk.SUNKEN, bd=2, bg="#ffffff")
-        self.folders_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.config(command=self.folders_listbox.yview)
+        scroll = ScrollableFrame(self.window, bg=BG)
+        scroll.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        content = scroll.inner
+
+        tk.Label(content, text="Φάκελοι προς αντιγραφή", font=(FONT, 13, "bold"),
+                 bg=BG, fg=TEXT_DARK).pack(anchor=tk.W, padx=20, pady=(16, 2))
+        tk.Label(content, text="Επιλέξτε τους φακέλους που θέλετε να αντιγράφονται.",
+                 font=(FONT, 10), bg=BG, fg=TEXT_MUTED).pack(anchor=tk.W, padx=20,
+                                                            pady=(0, 6))
+
+        list_frame = tk.Frame(content, bg=BG)
+        list_frame.pack(fill=tk.X, padx=20)
+        list_scroll = tk.Scrollbar(list_frame)
+        list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.folders_listbox = tk.Listbox(
+            list_frame, font=(FONT, 10), selectmode=tk.SINGLE, height=6,
+            yscrollcommand=list_scroll.set, relief=tk.SUNKEN, bd=2, bg=CARD)
+        self.folders_listbox.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        list_scroll.config(command=self.folders_listbox.yview)
         for folder in self.settings.get("source_folders", []):
             self.folders_listbox.insert(tk.END, folder)
 
-        btn_frame = tk.Frame(self.window, bg="#f0f0f0")
-        btn_frame.pack(fill=tk.X, padx=15, pady=(0,10))
-        tk.Button(btn_frame, text="➕ Προσθήκη φακέλου", font=("Arial", 11),
-                  bg="#2196F3", fg="white", activebackground="#1976D2",
-                  activeforeground="white", relief=tk.RAISED, bd=2, padx=15, pady=5,
-                  command=self.add_folder).pack(side=tk.LEFT, padx=(0,10))
-        tk.Button(btn_frame, text="✖ Αφαίρεση επιλεγμένου", font=("Arial", 11),
-                  bg="#FF9800", fg="white", activebackground="#F57C00",
-                  activeforeground="white", relief=tk.RAISED, bd=2, padx=15, pady=5,
+        folder_btns = tk.Frame(content, bg=BG)
+        folder_btns.pack(fill=tk.X, padx=20, pady=(6, 12))
+        tk.Button(folder_btns, text="+ Προσθήκη φακέλου", font=(FONT, 10),
+                  bg=BLUE, fg="white", activebackground=BLUE_ACTIVE,
+                  activeforeground="white", relief=tk.RAISED, bd=2,
+                  padx=12, pady=4, cursor="hand2",
+                  command=self.add_folder).pack(side=tk.LEFT, padx=(0, 10))
+        tk.Button(folder_btns, text="✖ Αφαίρεση επιλεγμένου", font=(FONT, 10),
+                  bg=ORANGE, fg="white", activebackground="#bf5f00",
+                  activeforeground="white", relief=tk.RAISED, bd=2,
+                  padx=12, pady=4, cursor="hand2",
                   command=self.remove_folder).pack(side=tk.LEFT)
 
-        ttk.Separator(self.window, orient='horizontal').pack(fill=tk.X, padx=15, pady=5)
+        ttk.Separator(content, orient="horizontal").pack(fill=tk.X, padx=20, pady=8)
 
-        tk.Label(self.window, text="Ρυθμίσεις αντιγραφής:", font=("Arial", 12, "bold"),
-                 bg="#f0f0f0", fg="#333333", anchor=tk.W).pack(pady=(10,5), padx=15, anchor=tk.W)
+        tk.Label(content, text="Τρόπος αντιγραφής", font=(FONT, 13, "bold"),
+                 bg=BG, fg=TEXT_DARK).pack(anchor=tk.W, padx=20, pady=(4, 2))
+        self.copy_mode_var = tk.StringVar(
+            value=self.settings.get("copy_mode", "with_folder"))
+        tk.Radiobutton(content, text="Μαζί με τον φάκελο (π.χ. USB\\Pictures\\...)",
+                       font=(FONT, 10), variable=self.copy_mode_var,
+                       value="with_folder", bg=BG, activebackground=BG,
+                       anchor=tk.W, justify=tk.LEFT).pack(fill=tk.X, padx=24)
+        tk.Radiobutton(content, text="Χωρίς τον φάκελο (μόνο τα περιεχόμενά του)",
+                       font=(FONT, 10), variable=self.copy_mode_var,
+                       value="without_folder", bg=BG, activebackground=BG,
+                       anchor=tk.W, justify=tk.LEFT).pack(fill=tk.X, padx=24)
 
-        mode_frame = tk.Frame(self.window, bg="#f0f0f0")
-        mode_frame.pack(fill=tk.X, padx=15, pady=(0,5))
-        tk.Label(mode_frame, text="Τρόπος αντιγραφής:", font=("Arial", 11),
-                 bg="#f0f0f0", fg="#333333").pack(side=tk.LEFT, padx=(0,10))
-        self.copy_mode_var = tk.StringVar(value=self.settings.get("copy_mode", "with_folder"))
-        tk.Radiobutton(mode_frame, text="Μαζί με τον φάκελο", font=("Arial", 11),
-                       variable=self.copy_mode_var, value="with_folder",
-                       bg="#f0f0f0", activebackground="#f0f0f0").pack(side=tk.LEFT, padx=(0,15))
-        tk.Radiobutton(mode_frame, text="Χωρίς φάκελο (τα περιεχόμενά του)", font=("Arial", 11),
-                       variable=self.copy_mode_var, value="without_folder",
-                       bg="#f0f0f0", activebackground="#f0f0f0").pack(side=tk.LEFT)
+        ttk.Separator(content, orient="horizontal").pack(fill=tk.X, padx=20, pady=8)
 
-        dir_frame = tk.Frame(self.window, bg="#f0f0f0")
-        dir_frame.pack(fill=tk.X, padx=15, pady=(5,10))
-        tk.Label(dir_frame, text="Κατεύθυνση:", font=("Arial", 11),
-                 bg="#f0f0f0", fg="#333333").pack(side=tk.LEFT, padx=(0,10))
-        self.direction_var = tk.StringVar(value=self.settings.get("direction", "to_usb"))
-        tk.Radiobutton(dir_frame, text="Αντιγραφή σε USB", font=("Arial", 11),
+        tk.Label(content, text="Κουμπιά στην αρχική οθόνη", font=(FONT, 13, "bold"),
+                 bg=BG, fg=TEXT_DARK).pack(anchor=tk.W, padx=20, pady=(4, 2))
+        self.two_buttons_var = tk.BooleanVar(
+            value=self.settings.get("show_two_buttons", True))
+        tk.Checkbutton(
+            content,
+            text="Εμφάνιση δύο μεγάλων κουμπιών (και για τις δύο κατευθύνσεις)",
+            font=(FONT, 10), variable=self.two_buttons_var, bg=BG,
+            activebackground=BG, anchor=tk.W, justify=tk.LEFT,
+            wraplength=620).pack(fill=tk.X, padx=24)
+
+        self.direction_var = tk.StringVar(
+            value=self.settings.get("direction", "to_usb"))
+        tk.Label(content, text="Κατεύθυνση όταν εμφανίζεται ένα κουμπί:",
+                 font=(FONT, 10), bg=BG, fg=TEXT_MUTED).pack(anchor=tk.W, padx=24,
+                                                            pady=(8, 0))
+        tk.Radiobutton(content, text="Αντιγραφή σε USB", font=(FONT, 10),
                        variable=self.direction_var, value="to_usb",
-                       bg="#f0f0f0", activebackground="#f0f0f0").pack(side=tk.LEFT, padx=(0,15))
-        tk.Radiobutton(dir_frame, text="Αντιγραφή σε Υπολογιστή", font=("Arial", 11),
+                       bg=BG, activebackground=BG, anchor=tk.W).pack(fill=tk.X, padx=32)
+        tk.Radiobutton(content, text="Αντιγραφή σε Υπολογιστή", font=(FONT, 10),
                        variable=self.direction_var, value="to_pc",
-                       bg="#f0f0f0", activebackground="#f0f0f0").pack(side=tk.LEFT)
+                       bg=BG, activebackground=BG, anchor=tk.W).pack(fill=tk.X, padx=32)
 
-        # ===== ΠΡΟΣΘΗΚΗ: Ενημέρωση για ανιχνευμένες USB συσκευές =====
-        ttk.Separator(self.window, orient='horizontal').pack(fill=tk.X, padx=15, pady=5)
-        usb_info_frame = tk.Frame(self.window, bg="#f0f0f0")
-        usb_info_frame.pack(fill=tk.X, padx=15, pady=(5,10))
-        tk.Label(usb_info_frame, text="🔌 Ανιχνευμένες USB συσκευές:", font=("Arial", 11, "bold"),
-                 bg="#f0f0f0", fg="#333333").pack(anchor=tk.W)
-        usb_drives = find_usb_drives()
-        if usb_drives:
-            usb_text = ", ".join(usb_drives)
-            tk.Label(usb_info_frame, text=usb_text, font=("Arial", 11),
-                     bg="#f0f0f0", fg="#0066cc").pack(anchor=tk.W, padx=(10,0))
+        ttk.Separator(content, orient="horizontal").pack(fill=tk.X, padx=20, pady=8)
+
+        usb_frame = tk.Frame(content, bg=BG)
+        usb_frame.pack(fill=tk.X, padx=20, pady=(4, 18))
+        tk.Label(usb_frame, text="USB που έχουν συνδεθεί:", font=(FONT, 12, "bold"),
+                 bg=BG, fg=TEXT_DARK).pack(anchor=tk.W)
+        self.usb_label = tk.Label(usb_frame, text="", font=(FONT, 10),
+                                  bg=BG, justify=tk.LEFT, wraplength=600)
+        self.usb_label.pack(anchor=tk.W, pady=(2, 6))
+        tk.Button(usb_frame, text="Έλεγχος ξανά", font=(FONT, 10),
+                  bg=GREY, fg=TEXT_DARK, activebackground="#b0bec5",
+                  relief=tk.RAISED, bd=1, padx=12, pady=3, cursor="hand2",
+                  command=self.refresh_usb).pack(anchor=tk.W)
+        self.refresh_usb()
+
+    def refresh_usb(self):
+        drives = core.find_usb_drives()
+        if drives:
+            self.usb_label.config(text="✓  " + "   ".join(drives), fg=GREEN)
         else:
-            tk.Label(usb_info_frame, text="⚠ Δεν βρέθηκε καμία USB συσκευή. Συνδέστε ένα USB drive.",
-                     font=("Arial", 11), bg="#f0f0f0", fg="#cc0000").pack(anchor=tk.W, padx=(10,0))
-
-        bottom_frame = tk.Frame(self.window, bg="#f0f0f0")
-        bottom_frame.pack(fill=tk.X, padx=15, pady=(10,15))
-        tk.Button(bottom_frame, text="✓ Αποθήκευση", font=("Arial", 12, "bold"),
-                  bg="#4CAF50", fg="white", activebackground="#45a049",
-                  activeforeground="white", relief=tk.RAISED, bd=2, padx=20, pady=8,
-                  command=self.save).pack(side=tk.RIGHT, padx=(10,0))
-        tk.Button(bottom_frame, text="✖ Ακύρωση", font=("Arial", 12),
-                  bg="#f44336", fg="white", activebackground="#d32f2f",
-                  activeforeground="white", relief=tk.RAISED, bd=2, padx=20, pady=8,
-                  command=self.window.destroy).pack(side=tk.RIGHT)
+            self.usb_label.config(
+                text="⚠ Δεν βρέθηκε USB. Συνδέστε ένα USB drive.",
+                fg=RED)
 
     def add_folder(self):
-        folder = filedialog.askdirectory(title="Επιλέξτε φάκελο για backup", mustexist=True)
-        if folder and folder not in self.folders_listbox.get(0, tk.END):
-            self.folders_listbox.insert(tk.END, folder)
-        elif folder:
+        folder = filedialog.askdirectory(title="Επιλέξτε φάκελο για backup",
+                                          mustexist=True)
+        if not folder:
+            return
+        folder = os.path.normpath(folder)
+        existing = list(self.folders_listbox.get(0, tk.END))
+        if folder in existing:
             messagebox.showinfo("Πληροφορία", "Ο φάκελος υπάρχει ήδη στη λίστα.")
+            return
+        self.folders_listbox.insert(tk.END, folder)
 
     def remove_folder(self):
-        sel = self.folders_listbox.curselection()
-        if sel:
-            self.folders_listbox.delete(sel[0])
-        else:
-            messagebox.showwarning("Προσοχή", "Παρακαλώ επιλέξτε έναν φάκελο από τη λίστα.")
+        selection = self.folders_listbox.curselection()
+        if not selection:
+            messagebox.showwarning("Προσοχή", "Επιλέξτε πρώτα έναν φάκελο από τη λίστα.")
+            return
+        self.folders_listbox.delete(selection[0])
 
     def save(self):
         folders = list(self.folders_listbox.get(0, tk.END))
-        if not folders and not messagebox.askyesno("Επιβεβαίωση",
-            "Δεν έχετε επιλέξει κανέναν φάκελο. Θέλετε να συνεχίσετε;"):
+        if not folders and not messagebox.askyesno(
+                "Επιβεβαίωση",
+                "Δεν έχετε επιλέξει κανέναν φάκελο.\nΘέλετε να συνεχίσετε;"):
+            return
+        copy_mode = self.copy_mode_var.get()
+        if copy_mode == "without_folder" and len(folders) > 1:
+            messagebox.showwarning(
+                "Λάθος ρύθμιση",
+                "Η επιλογή «Χωρίς τον φάκελο» λειτουργεί μόνο με έναν φάκελο.\n\n"
+                "Επιλέξτε «Μαζί με τον φάκελο» ή κρατήστε μόνο έναν φάκελο.")
             return
         self.settings["source_folders"] = folders
-        self.settings["copy_mode"] = self.copy_mode_var.get()
+        self.settings["copy_mode"] = copy_mode
         self.settings["direction"] = self.direction_var.get()
+        self.settings["show_two_buttons"] = bool(self.two_buttons_var.get())
         self.callback(self.settings)
         self.window.destroy()
 
 
-# ============================================================
-# ΕΚΚΙΝΗΣΗ
-# ============================================================
+def main():
+    root = tk.Tk()
+    BackupApp(root)
+    root.mainloop()
+
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = BackupApp(root)
-    root.mainloop()
+    main()
