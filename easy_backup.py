@@ -351,9 +351,9 @@ class BackupApp:
 
         win = tk.Toplevel(self.root)
         win.title("Επιβεβαίωση")
-        win.geometry("760x620")
+        win.geometry("780x650")
         win.resizable(True, True)
-        win.minsize(620, 540)
+        win.minsize(640, 560)
         win.configure(bg=BG)
         win.transient(self.root)
         win.grab_set()
@@ -361,12 +361,19 @@ class BackupApp:
         tk.Label(win, text=heading, font=(FONT, 22, "bold"), bg=BG, fg=TEXT_DARK,
                  justify=tk.CENTER).pack(pady=(24, 16), padx=20)
 
+        btn_frame = tk.Frame(win, bg=BG)
+        btn_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=28, pady=(0, 24))
+
         info_frame = tk.Frame(win, bg=CARD, relief=tk.SUNKEN, bd=2)
         info_frame.pack(fill=tk.BOTH, expand=True, padx=28, pady=(0, 18))
+        detail_scroll = tk.Scrollbar(info_frame)
+        detail_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         details = tk.Text(info_frame, font=(FONT, 15), bg=CARD, fg=TEXT_DARK,
                           wrap=tk.WORD, relief=tk.FLAT, padx=14, pady=12,
+                          height=8, yscrollcommand=detail_scroll.set,
                           state=tk.NORMAL)
-        details.pack(fill=tk.BOTH, expand=True)
+        details.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        detail_scroll.config(command=details.yview)
         details.insert(tk.END, "Θα αντιγραφούν οι φάκελοι:\n")
         for folder in folders:
             if direction == "to_pc":
@@ -379,8 +386,6 @@ class BackupApp:
         details.insert(tk.END, "Κανένα αρχείο δεν θα διαγραφεί.")
         details.config(state=tk.DISABLED)
 
-        btn_frame = tk.Frame(win, bg=BG)
-        btn_frame.pack(fill=tk.X, padx=28, pady=(0, 24))
         result = {"ok": False}
 
         def confirm():
